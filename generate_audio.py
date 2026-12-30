@@ -178,53 +178,125 @@ def extract_units_from_day(day_obj: dict):
     return cues, readings
 
 
-def encode_16k_mp3(src_mp3: str, dst_mp3: Path):
+def chunk_text_for_edge(text: str, max_len: int = 320) -> list:
+    cleaned = re.sub(r'\s+', ' ', str(text or '')).strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_len:
+        return [cleaned]
+    sentences = re.split(r'(?<=[.!?;:])\s+', cleaned)
+    chunks = []
+    cur = ''
+    for sent in sentences:
+        s = sent.strip()
+        if not s:
+            continue
+        if len(s) > max_len:
+            if cur:
+                chunks.append(cur)
+                cur = ''
+            while len(s) > max_len:
+                cut = s.rfind(',', 0, max_len)
+                if cut < 60:
+                    cut = s.rfind(' ', 0, max_len)
+                if cut < 40:
+                    cut = max_len
+                chunks.append(s[:cut + 1].strip())
+                s = s[cut + 1:].strip()
+            if s:
+                cur = s
+            continue
+        cand = (cur + ' ' + s).strip() if cur else s
+        if len(cand) <= max_len:
+            cur = cand
+        else:
+            if cur:
+                chunks.append(cur)
+            cur = s
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def encode_16k_mp3(src_files: list, dst_mp3: Path):
     dst_mp3.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = dst_mp3.with_suffix('.tmp.mp3')
-    cmd = [
-        str(FFMPEG_EXE), '-y', '-i', src_mp3,
-        '-c:a', 'libmp3lame', '-b:a', '16k', '-ar', '22050', '-ac', '1',
-        str(tmp_out), '-loglevel', 'error',
-    ]
-    res = subprocess.run(cmd, capture_output=True)
+    if len(src_files) == 1:
+        cmd = [
+            str(FFMPEG_EXE), '-y', '-i', src_files[0],
+            '-c:a', 'libmp3lame', '-b:a', '16k', '-ar', '22050', '-ac', '1',
+            str(tmp_out), '-loglevel', 'error',
+        ]
+        res = subprocess.run(cmd, capture_output=True)
+    else:
+        fd, lst_path = tempfile.mkstemp(suffix='.txt')
+        os.close(fd)
+        try:
+            with open(lst_path, 'w', encoding='utf-8') as f:
+                for sp in src_files:
+                    safe_p = str(sp).replace('\\', '/').replace("'", "'\\''")
+                    f.write(f"file '{safe_p}'\n")
+            cmd = [
+                str(FFMPEG_EXE), '-y', '-f', 'concat', '-safe', '0', '-i', lst_path,
+                '-c:a', 'libmp3lame', '-b:a', '16k', '-ar', '22050', '-ac', '1',
+                str(tmp_out), '-loglevel', 'error',
+            ]
+            res = subprocess.run(cmd, capture_output=True)
+        finally:
+            try:
+                os.remove(lst_path)
+            except OSError:
+                pass
     if res.returncode != 0 or not tmp_out.exists() or tmp_out.stat().st_size == 0:
         raise RuntimeError(f'ffmpeg failed for {dst_mp3}: {res.stderr.decode(errors="replace")}')
     tmp_out.replace(dst_mp3)
 
 
-async def synth_one(sem: asyncio.Semaphore, spoken_text: str, dst_path: Path, counters: dict, retries: int = 3):
+async def synth_one(sem: asyncio.Semaphore, spoken_text: str, dst_path: Path, counters: dict, args, retries: int = 3):
     if dst_path.exists() and dst_path.stat().st_size > 256:
         counters['skipped'] += 1
         return True
+    chunks = chunk_text_for_edge(spoken_text, args.chunk_chars)
+    if not chunks:
+        return True
     async with sem:
         for attempt in range(retries):
-            fd, tmp_raw = tempfile.mkstemp(suffix='.mp3')
-            os.close(fd)
+            tmp_files = []
             try:
-                comm = edge_tts.Communicate(spoken_text, VOICE)
-                await asyncio.wait_for(comm.save(tmp_raw), timeout=30)
-                if os.path.getsize(tmp_raw) < 200:
-                    raise RuntimeError('Empty MP3 from edge_tts')
-                await asyncio.to_thread(encode_16k_mp3, tmp_raw, dst_path)
+                for ci, ch_txt in enumerate(chunks):
+                    fd, tmp_raw = tempfile.mkstemp(suffix='.mp3')
+                    os.close(fd)
+                    tmp_files.append(tmp_raw)
+                    comm = edge_tts.Communicate(ch_txt, VOICE)
+                    await asyncio.wait_for(comm.save(tmp_raw), timeout=40)
+                    if os.path.getsize(tmp_raw) < 200:
+                        raise RuntimeError('Empty MP3 chunk from edge_tts')
+                    if ci < len(chunks) - 1:
+                        await asyncio.sleep(max(1.5, args.delay * 0.5))
+                await asyncio.to_thread(encode_16k_mp3, tmp_files, dst_path)
                 counters['done'] += 1
                 total = counters['total']
                 finished = counters['done'] + counters['skipped']
-                if finished % 25 == 0 or finished == total:
-                    print(f'  [{finished}/{total}] new={counters["done"]} cached={counters["skipped"]} failed={counters["failed"]}', flush=True)
+                print(f'  [{finished}/{total}] +1 {dst_path.name} (new={counters["done"]}, skip={counters["skipped"]}, err={counters["failed"]})', flush=True)
+                if args.push_every > 0 and counters['done'] % args.push_every == 0:
+                    await asyncio.to_thread(rebuild_and_push)
                 return True
             except Exception as exc:
                 if attempt == retries - 1:
                     counters['failed'] += 1
                     print(f'  ERR {dst_path.name}: {exc}', file=sys.stderr, flush=True)
                     return False
-                await asyncio.sleep(1.5 * (attempt + 1))
+                wait_s = 25 * (attempt + 1)
+                print(f'  Thử lại sau {wait_s}s ({dst_path.name})...', flush=True)
+                await asyncio.sleep(wait_s)
             finally:
-                try:
-                    if os.path.exists(tmp_raw):
-                        os.remove(tmp_raw)
-                except OSError:
-                    pass
-                await asyncio.sleep(0.35)
+                for tf in tmp_files:
+                    try:
+                        if os.path.exists(tf):
+                            os.remove(tf)
+                    except OSError:
+                        pass
+                await asyncio.sleep(args.delay)
     return False
 
 
@@ -256,9 +328,47 @@ def rebuild_manifest():
     print(f'Updated manifest.json -> common={len(common_files)}, cues={len(cues_files)}, readings={len(read_files)}')
 
 
+def rebuild_and_push():
+    rebuild_manifest()
+    try:
+        subprocess.run(['git', '-C', str(AUDIO_REPO), 'add', 'common', 'cues', 'r', 'manifest.json'], check=True)
+        st = subprocess.run(['git', '-C', str(AUDIO_REPO), 'status', '--porcelain'], capture_output=True, text=True)
+        if not st.stdout.strip():
+            return
+        subprocess.run(['git', '-C', str(AUDIO_REPO), 'commit', '-m', 'Cap nhat dot am thanh MP3 tu dong'], check=True)
+        subprocess.run(['git', '-C', str(AUDIO_REPO), 'push', 'origin', 'main'], check=True)
+        print('  >>> Da push dot moi len GitHub Pages!', flush=True)
+    except Exception as ex:
+        print(f'  WARN git push: {ex}', flush=True)
+
+
 async def main_async(args):
-    files = sorted(glob.glob(str(ROMA_DATA_DIR / '*.json')))
-    if args.wave == 'near':
+    def _prio_key(fpath: str):
+        bn = os.path.basename(fpath)
+        if any(k in bn for k in ('Nat30', 'Nat31', '12_30', '12_31', '01_01', '01_02')):
+            return (0, bn)
+        if any(k in bn for k in ('01_', 'Tempora_Nat', 'Tempora_Epi')):
+            return (1, bn)
+        if '02_' in bn or '_0.json' in bn or '_0a.json' in bn:
+            return (2, bn)
+        if bn.startswith('mart_'):
+            return (3, bn)
+        return (4, bn)
+
+    files = sorted(glob.glob(str(ROMA_DATA_DIR / '*.json')), key=_prio_key)
+    if args.wave == 'today2':
+        files = [f for f in files if os.path.basename(f) in (
+            'temp_Tempora_Nat30.json', 'temp_Tempora_Nat31.json',
+            'temp_Sancti_12_31.json', 'temp_Sancti_01_01.json',
+        )]
+    elif args.wave == 'dec30_jan02':
+        files = [f for f in files if any(os.path.basename(f) == k for k in [
+            'temp_Tempora_Nat30.json', 'temp_Tempora_Nat31.json',
+            'temp_Sancti_12_31.json', 'temp_Sancti_01_01.json', 'temp_Sancti_01_02.json',
+            'temp_Sancti_12_25.json', 'temp_Sancti_12_26.json', 'temp_Tempora_Nat1_0.json',
+            'comm_Commune_C2b.json', 'comm_Commune_C4a.json', 'comm_Commune_C5.json',
+        ])]
+    elif args.wave == 'near':
         files = [f for f in files if any(k in os.path.basename(f) for k in [
             'Tempora_Nat29', 'Tempora_Nat30', 'Sancti_12_29', 'Sancti_12_30', 'Sancti_12_31',
             'Sancti_01_01', 'Sancti_01_02', 'Sancti_01_03', 'Sancti_01_04', 'Sancti_01_05',
@@ -291,14 +401,14 @@ async def main_async(args):
     # 1. Common liturgical refrains & prayers
     for name, raw in COMMON_SPECS.items():
         jobs.append((prep_speech_vi(raw), AUDIO_REPO / 'common' / f'{name}.mp3'))
-    # 2. Cues (titles, hours, nocturns)
-    for h12, raw in sorted(all_cues.items()):
+    # 2. Cues (titles, hours, nocturns) preserving priority order
+    for h12, raw in all_cues.items():
         sp = prep_speech_vi(raw)
         if sp and not sp.endswith(('.', '!', '?')):
             sp += '.'
         jobs.append((sp, AUDIO_REPO / 'cues' / f'{h12}.mp3'))
-    # 3. Reading / Oratio bodies
-    for h12, raw in sorted(all_readings.items()):
+    # 3. Reading / Oratio bodies preserving priority order (Dec 30 -> Jan -> Feb -> Sundays -> Year)
+    for h12, raw in all_readings.items():
         sp = prep_speech_vi(raw)
         if sp:
             jobs.append((sp, AUDIO_REPO / 'r' / f'{h12}.mp3'))
@@ -306,22 +416,27 @@ async def main_async(args):
     if args.limit and args.limit > 0:
         jobs = jobs[:args.limit]
 
-    print(f'Wave="{args.wave}" -> {len(files)} days | {len(all_cues)} cues | {len(all_readings)} readings | total jobs={len(jobs)}')
+    print(f'Wave="{args.wave}" -> {len(files)} days | {len(all_cues)} cues | {len(all_readings)} readings | total jobs={len(jobs)} | delay={args.delay}s')
     sem = asyncio.Semaphore(args.concurrency)
     counters = {'done': 0, 'skipped': 0, 'failed': 0, 'total': len(jobs)}
 
-    tasks = [synth_one(sem, sp, dst, counters) for sp, dst in jobs]
+    tasks = [synth_one(sem, sp, dst, counters, args) for sp, dst in jobs]
     await asyncio.gather(*tasks)
 
     rebuild_manifest()
+    if args.push_every > 0 and counters['done'] > 0:
+        rebuild_and_push()
     total_mb = sum(p.stat().st_size for p in AUDIO_REPO.rglob('*.mp3')) / 1048576.0
     print(f'Finished wave="{args.wave}": done={counters["done"]}, cached={counters["skipped"]}, failed={counters["failed"]}, total_audio_size={total_mb:.2f} MB')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--wave', choices=['near', 'today', 'wave1', 'all'], default='near')
-    parser.add_argument('--concurrency', type=int, default=2)
+    parser.add_argument('--wave', choices=['today2', 'dec30_jan02', 'near', 'today', 'wave1', 'all'], default='all')
+    parser.add_argument('--concurrency', type=int, default=1)
+    parser.add_argument('--delay', type=float, default=8.0, help='Seconds to wait between TTS requests (to avoid rate limits)')
+    parser.add_argument('--chunk-chars', type=int, default=900)
+    parser.add_argument('--push-every', type=int, default=50, help='Auto-commit & push to GitHub every N new files (0=off)')
     parser.add_argument('--limit', type=int, default=0)
     args = parser.parse_args()
     asyncio.run(main_async(args))
