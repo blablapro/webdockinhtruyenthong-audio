@@ -1,0 +1,3 @@
+*.tmp.mp3
+_test*.mp3
+__pycache__/
