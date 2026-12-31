@@ -263,7 +263,7 @@ def transcribe_foreign_vi(word: str) -> str:
             if not nuc:
                 nuc = v
                 i += 1
-            elif (nuc + v) in ('au', 'âu', 'ai', 'ay', 'ây', 'ôi', 'ơi', 'ui', 'ưi', 'eo', 'êu', 'oi', 'oe', 'uy', 'uê', 'iê', 'uô', 'ươ'):
+            elif (nuc + v) in ('au', 'âu', 'ai', 'ay', 'ây', 'ôi', 'ơi', 'ui', 'ưi', 'eo', 'êu', 'oi', 'uy', 'uê', 'iê', 'uô', 'ươ'):
                 if i + 1 < len(tokens) and tokens[i + 1] in VOWEL_SET:
                     break
                 if (nuc + v) == 'au' and i == len(tokens) - 2 and tokens[i + 1] == 'l':
