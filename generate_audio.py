@@ -87,6 +87,31 @@ def hash12(raw: str) -> str:
     return hashlib.sha256(norm_hash_key(raw).encode('utf-8')).hexdigest()[:12]
 
 
+DICT_PATH = AUDIO_REPO / 'tu_dien_phat_am.txt'
+SIGS_PATH = AUDIO_REPO / '.speech_sigs.json'
+_CACHED_DICT = None
+
+
+def load_pronunciation_dict() -> list:
+    """Load user-editable pronunciation pairs from tu_dien_phat_am.txt (longest key first)."""
+    global _CACHED_DICT
+    if _CACHED_DICT is not None:
+        return _CACHED_DICT
+    pairs = []
+    if DICT_PATH.exists():
+        for raw_ln in DICT_PATH.read_text(encoding='utf-8').splitlines():
+            ln = raw_ln.strip()
+            if not ln or ln.startswith('#') or '=' not in ln:
+                continue
+            k, v = ln.split('=', 1)
+            k, v = k.strip(), v.strip()
+            if k and v:
+                pairs.append((k, v))
+    pairs.sort(key=lambda kv: -len(kv[0]))
+    _CACHED_DICT = pairs
+    return pairs
+
+
 def prep_speech_vi(raw: str) -> str:
     """Apply natural pronunciation rules ONLY when feeding text to Microsoft Neural TTS."""
     s = unicodedata.normalize('NFC', str(raw or ''))
@@ -99,22 +124,35 @@ def prep_speech_vi(raw: str) -> str:
         lambda m: ('Phiên canh ' + ROMAN_ORD_VI[m.group(2)]) if m.group(1).endswith('thứ') else (m.group(1) + ' ' + ROMAN_ORD_VI[m.group(2)]),
         s,
     )
-    repls = [
-        (r'\bJêsu\b', 'Giê-su'),
-        (r'\bJêrusalem\b', 'Giê-ru-sa-lem'),
-        (r'\bJacobê\b', 'Gia-cô-bê'),
-        (r'\bJoanne\b', 'Giô-an-nê'),
-        (r'\bJuong\b', 'Du-ông'),
-        (r'\bKirixitô\b', 'Ki-ri-xi-tô'),
-        (r'\bKhirixitô\b', 'Ki-ri-xi-tô'),
-        (r'\bÊvan\b', 'Ê-van'),
-        (r'\bRoma\b', 'Rô-ma'),
-        (r'\bMissa\b', 'Mi-xa'),
-        (r'\bAmen\b', 'A-men'),
-    ]
-    for pat, sub in repls:
-        s = re.sub(pat, sub, s, flags=re.IGNORECASE if pat != r'\bAmen\b' else 0)
+    for src_w, dst_w in load_pronunciation_dict():
+        flags = 0 if src_w == 'Amen' else re.IGNORECASE
+        s = re.sub(r'\b' + re.escape(src_w) + r'\b', dst_w, s, flags=flags)
     return s
+
+
+def export_foreign_words(files: list, out_path: Path, top_n: int = 500):
+    import collections
+    c = collections.Counter()
+    vi_end = re.compile(r'(?:a|à|á|ả|ã|ạ|ă|ằ|ắ|ẳ|ẵ|ặ|â|ầ|ấ|ẩ|ẫ|ậ|e|è|é|ẻ|ẽ|ẹ|ê|ề|ế|ể|ễ|ệ|i|ì|í|ỉ|ĩ|ị|o|ò|ó|ỏ|õ|ọ|ô|ồ|ố|ổ|ỗ|ộ|ơ|ờ|ớ|ở|ỡ|ợ|u|ù|ú|ủ|ũ|ụ|ư|ừ|ứ|ử|ữ|ự|y|ỳ|ý|ỷ|ỹ|ỵ|c|ch|m|n|ng|nh|p|t)$', re.I)
+    skip = {'Chúa', 'Trời', 'Người', 'Đức', 'Thánh', 'Giáo', 'Hội', 'Tông', 'Đồ', 'Phúc', 'Âm', 'Kinh', 'Thư', 'Bài', 'Đọc', 'Ngày', 'Tháng', 'Năm', 'Chủ', 'Nhật', 'Lễ', 'Trong', 'Xin', 'Xác', 'Trái', 'Trích', 'Trước'}
+    for fn in files:
+        obj = json.loads(Path(fn).read_text(encoding='utf-8'))
+        for it in obj.get('it', []):
+            if 'x' not in it:
+                continue
+            txt = strip_html_for_dom_parity((it.get('x') or '') + ' ' + (it.get('i') or ''))
+            for w in re.findall(r'\b[A-ZÀ-ỸĂÂĐÊÔƠƯ][A-Za-zÀ-Ỹà-ỹĂăÂâĐđÊêÔôƠơƯư-]{2,}\b', txt):
+                if w in skip:
+                    continue
+                if re.search(r'[jfzw]|qu[^aăâeêioôơuyà-ỹ]', w, re.I) or not vi_end.search(w) or re.search(r'(?:bl|br|cl|cr|dr|fl|fr|gl|gr|kl|kr|pl|pr|sc|sk|sl|sm|sn|sp|st|str|ps|pt|ct|xt|ks|x)', w, re.I):
+                    c[w] += 1
+    existing = {k.lower() for k, _ in load_pronunciation_dict()}
+    lines = ['# DANH SACH TU NUOC NGOAI TRONG SACH DOC LE (XEP THEO TAN SUAT)', '# Copy tu nao can sua sang tu_dien_phat_am.txt theo dang: Tu goc = Cach doc', '']
+    for w, cnt in c.most_common(top_n):
+        mark = '  [da co trong tu dien]' if w.lower() in existing else ''
+        lines.append(f'{w} =    # ({cnt} lan){mark}')
+    out_path.write_text('\n'.join(lines), encoding='utf-8')
+    print(f'Exported {min(len(c), top_n)} foreign words -> {out_path}')
 
 
 def extract_units_from_day(day_obj: dict):
@@ -335,10 +373,12 @@ def rebuild_manifest():
     common_files = sorted(f.stem for f in (AUDIO_REPO / 'common').glob('*.mp3'))
     cues_files = sorted(f.stem for f in (AUDIO_REPO / 'cues').glob('*.mp3'))
     read_files = sorted(f.stem for f in (AUDIO_REPO / 'r').glob('*.mp3'))
+    dict_map = dict(load_pronunciation_dict())
     manifest = {
         'v': 1,
         'voice': VOICE,
         'base': PAGES_BASE,
+        'dict': dict_map,
         'common': {k: 1 for k in common_files},
         'cues': {k: 1 for k in cues_files},
         'r': {k: 1 for k in read_files},
@@ -435,6 +475,32 @@ async def main_async(args):
         if sp:
             jobs.append((sp, AUDIO_REPO / 'r' / f'{h12}.mp3'))
 
+    if args.export_foreign:
+        export_foreign_words(files, AUDIO_REPO / 'danh_sach_tu_nuoc_ngoai.txt')
+        return
+
+    sigs = json.loads(SIGS_PATH.read_text(encoding='utf-8')) if SIGS_PATH.exists() else {}
+    if args.rebuild_changed:
+        removed = 0
+        for sp, dst in jobs:
+            rel = f'{dst.parent.name}/{dst.name}'
+            cur_sig = hashlib.md5(sp.encode('utf-8')).hexdigest()[:10]
+            if dst.exists() and rel in sigs and sigs[rel] != cur_sig:
+                dst.unlink()
+                removed += 1
+            elif args.rebuild_word:
+                w_re = re.compile(r'\b' + re.escape(args.rebuild_word) + r'\b', re.I)
+                if dst.exists() and (w_re.search(sp) or (rel not in sigs)):
+                    dst.unlink()
+                    removed += 1
+        print(f'Da danh dau tao lai {removed} tep co thay doi phat am.')
+
+    # Luu chu ky phat am cho cac tep se tao/da tao
+    for sp, dst in jobs:
+        rel = f'{dst.parent.name}/{dst.name}'
+        sigs[rel] = hashlib.md5(sp.encode('utf-8')).hexdigest()[:10]
+    SIGS_PATH.write_text(json.dumps(sigs, ensure_ascii=False), encoding='utf-8')
+
     if args.limit and args.limit > 0:
         jobs = jobs[:args.limit]
 
@@ -469,6 +535,9 @@ if __name__ == '__main__':
     parser.add_argument('--push-every', type=int, default=50, help='Auto-commit & push to GitHub every N new files (0=off)')
     parser.add_argument('--passes', type=int, default=6)
     parser.add_argument('--pass-wait', type=int, default=600)
+    parser.add_argument('--export-foreign', action='store_true', help='Export top foreign words to danh_sach_tu_nuoc_ngoai.txt')
+    parser.add_argument('--rebuild-changed', action='store_true', help='Regenerate existing MP3s whose pronunciation changed in tu_dien_phat_am.txt')
+    parser.add_argument('--rebuild-word', type=str, default='', help='Force regenerate existing MP3s containing this word')
     parser.add_argument('--limit', type=int, default=0)
     args = parser.parse_args()
     asyncio.run(main_async(args))

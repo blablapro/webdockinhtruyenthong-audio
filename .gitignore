@@ -3,3 +3,5 @@ _test*.mp3
 __pycache__/
 _chunks/
 *.part
+
+.speech_sigs.json
