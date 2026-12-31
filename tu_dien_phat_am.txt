@@ -71,3 +71,6 @@ Anglia = Ăng-li-a
 Hispania = Hít-xpa-ni-a
 Brixia = Bríc-xi-a
 Umbria = Um-bri-a
+
+Michael = Mi-ca-e
+Micael = Mi-ca-e

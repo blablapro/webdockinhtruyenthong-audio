@@ -107,7 +107,7 @@ CODA_MAP = {
     't': 't', 'd': 't', 'đ': 't', 's': 't', 'x': 't', 'th': 't',
     'l': 'n', 'r': 'c', 'g': 'c', 'h': '',
 }
-LIQUID_ONSETS = {'bl', 'br', 'cl', 'cr', 'dl', 'dr', 'đl', 'đr', 'fl', 'fr', 'gl', 'gr', 'kl', 'kr', 'pl', 'pr', 'tr'}
+LIQUID_ONSETS = {'bl', 'br', 'cl', 'cr', 'dl', 'dr', 'đl', 'đr', 'fl', 'fr', 'gl', 'gr', 'kl', 'kr', 'phl', 'phr', 'pl', 'pr', 'tr', 'xm', 'xn', 'xp', 'xt', 'xk'}
 
 
 def load_pronunciation_dict() -> list:
@@ -192,7 +192,7 @@ def transcribe_foreign_vi(word: str) -> str:
     # 1. Ligatures & Latin/French/Hebrew vowel digraphs (preserve -ael/-ael like Israel, Michael -> a-en)
     s = s.replace('æ', 'ê').replace('œ', 'ê')
     s = re.sub(r'ae(?!l\b)', 'ê', s)
-    s = s.replace('oe', 'ê').replace('ee', 'ê').replace('oo', 'ô')
+    s = re.sub(r'oe(?!l\b)', 'ê', s).replace('ee', 'ê').replace('oo', 'ô')
     s = s.replace('ë', 'e').replace('ï', 'i').replace('ü', 'u').replace('ö', 'ơ').replace('ä', 'e').replace('ç', 'x').replace('ñ', 'nh')
     s = s.replace('oy', 'ôi').replace('ey', 'êi')
     s = re.sub(r'([aeiouà-ỹ])h$', r'\1', s)
@@ -211,6 +211,7 @@ def transcribe_foreign_vi(word: str) -> str:
     s = re.sub(r'(?<!n)g(?=[eêi])', 'gi', s)
     s = s.replace('j', 'gi').replace('z', 'd')
     s = s.replace('gigi', 'gi')
+    s = re.sub(r'^s(?=[bcdfghklmnpqrstvwxz])', 'x', s)
     s = re.sub(r'c(?=[eiê])', 'x', s)
     s = s.replace('sch', 'xk').replace('sh', 's').replace('ch', 'k')
     # Latin -ti- + vowel -> -xi- (except after s/x/t)
@@ -262,7 +263,7 @@ def transcribe_foreign_vi(word: str) -> str:
             if not nuc:
                 nuc = v
                 i += 1
-            elif (nuc + v) in ('au', 'âu', 'ai', 'ay', 'ây', 'ôi', 'ơi', 'ui', 'ưi', 'eo', 'êu', 'oi', 'oa', 'oe', 'uy', 'uê', 'iê', 'uô', 'ươ'):
+            elif (nuc + v) in ('au', 'âu', 'ai', 'ay', 'ây', 'ôi', 'ơi', 'ui', 'ưi', 'eo', 'êu', 'oi', 'oe', 'uy', 'uê', 'iê', 'uô', 'ươ'):
                 if i + 1 < len(tokens) and tokens[i + 1] in VOWEL_SET:
                     break
                 if (nuc + v) == 'au' and i == len(tokens) - 2 and tokens[i + 1] == 'l':
@@ -291,9 +292,12 @@ def transcribe_foreign_vi(word: str) -> str:
                 if (c1 + c2) in LIQUID_ONSETS and i + 2 < len(tokens) and tokens[i + 2] in VOWEL_SET:
                     pass
                 elif c1 in CODA_MAP:
-                    if c1 == 'r' and nuc in ('u', 'o', 'ô'):
+                    if c1 == 'r' and nuc in ('u', 'o', 'ô', 'i'):
                         if nuc == 'u':
                             nuc = 'uộ'
+                            coda = 'c'
+                        elif nuc == 'i':
+                            nuc = 'iế'
                             coda = 'c'
                         else:
                             nuc = 'oó'
