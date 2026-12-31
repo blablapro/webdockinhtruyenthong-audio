@@ -1,7 +1,6 @@
-# TỪ ĐIỂN PHÁT ÂM TỪ NƯỚC NGOÀI (VĂN AN NAM XƯA -> CÁCH ĐỌC CHO GIỌNG HOÀI MY)
+# TỪ ĐIỂN PHÁT ÂM TỪ NƯỚC NGOÀI (NGOẠI LỆ GHI ĐÈ QUY LUẬT CHUNG)
 # Định dạng mỗi dòng: Từ gốc = Cách đọc tiếng Việt
-# Dòng bắt đầu bằng # là ghi chú. Sau khi sửa, chạy lại chay_nguyen_dem.bat hoặc:
-#   python generate_audio.py --rebuild-changed
+# Dòng bắt đầu bằng # là ghi chú.
 
 # --- Danh xưng & Thuật ngữ Phụng vụ ---
 Kirixitô = Ki-ri-xi-tô
@@ -20,8 +19,9 @@ Kalenda = Ca-len-đa
 Iđô = I-đô
 Nôna = Nô-na
 
-# --- Tên riêng Kinh Thánh & Địa danh ---
+# --- Tên riêng Kinh Thánh & Ngoại lệ truyền thống ---
 Israel = Ít-ra-en
+Israël = Ít-ra-en
 Juđêu = Giu-đêu
 Juđêa = Giu-đê-a
 Juđa = Giu-đa
@@ -38,45 +38,36 @@ Jacob = Gia-cóp
 Đaniel = Đa-ni-en
 Daniel = Đa-ni-en
 Samuel = Sa-mu-en
-Saul = Sao-lơ
+Saul = Sa-un
 Philisthiim = Phi-li-tinh
 Gabriel = Ga-bri-en
 Lazarô = La-da-rô
 Jêrêmia = Giê-rê-mi-a
-Januariô = Gia-nu-a-ri-ô
+Esther = Ét-xi-te
+Ezechiel = Ê-dê-ki-en
+Nabuchodonosor = Na-bu-cô-đô-nô-do
+Nabucôđônôsor = Na-bu-cô-đô-nô-do
+Urbanô = Uộc-ban-nô
+Điôclêtianô = Đi-ô-clê-xi-a-nô
+Martiô = Mác-xi-ô
+Phêlixê = Phê-li-xê
+Phêlix = Phê-lích
+Ôctôbrê = Ốc-tô-brê
 Februariô = Phê-bru-a-ri-ô
-Martiô = Mác-ti-ô
+Januariô = Gia-nu-a-ri-ô
 Apriliô = A-pri-li-ô
 Maiô = Mai-ô
 Juniô = Giu-ni-ô
 Juliô = Giu-li-ô
 Âugustô = Âu-gút-tô
 Sêptêmbrê = Xép-têm-brê
-Ôctôbrê = Ôc-tô-brê
 Nôvêmbrê = Nô-vêm-brê
 Đêxêmbrê = Đê-xêm-brê
-
-# --- Tên Các Thánh & Địa danh La-tinh ---
 Alêxanđria = A-lếch-xan-đri-a
 Alêxanđrô = A-lếch-xan-đrô
 Constantinôpôli = Công-xtan-ti-nô-pô-li
 Constantinô = Công-xtan-ti-nô
-Điôclêtianô = Đi-ô-clê-ti-a-nô
-Maximianô = Mắc-xi-mi-a-nô
-Maximô = Mắc-xi-mô
-Bênêđictô = Bê-nê-đíc-tô
-Grêgôriô = Grê-gô-ri-ô
-Ambrôsiô = Am-brô-xi-ô
-Xitêphanô = Xi-tê-pha-nô
-Phêlix = Phê-lích
-Phêlixê = Phê-li-xê
-Cyprianô = Xi-pri-a-nô
-Clêmentê = Clê-men-tê
-Clêmêntê = Clê-mên-tê
-Julianô = Giu-li-a-nô
-Trajanô = Tra-gia-nô
-Phanxicô = Phan-xi-cô
-Hispania = Hít-xpa-ni-a
 Anglia = Ăng-li-a
+Hispania = Hít-xpa-ni-a
 Brixia = Bríc-xi-a
 Umbria = Um-bri-a

@@ -103,10 +103,11 @@ SAC_MAP = {
 }
 CODA_MAP = {
     'm': 'm', 'n': 'n', 'ng': 'ng', 'nh': 'nh',
-    'c': 'c', 'k': 'c', 'q': 'c', 'p': 'p', 'b': 'p', 'v': 'p',
+    'c': 'c', 'k': 'c', 'q': 'c', 'p': 'p', 'b': 'p', 'v': 'p', 'ph': 'p',
     't': 't', 'd': 't', 'đ': 't', 's': 't', 'x': 't', 'th': 't',
     'l': 'n', 'r': 'c', 'g': 'c', 'h': '',
 }
+LIQUID_ONSETS = {'bl', 'br', 'cl', 'cr', 'dl', 'dr', 'đl', 'đr', 'fl', 'fr', 'gl', 'gr', 'kl', 'kr', 'pl', 'pr', 'tr'}
 
 
 def load_pronunciation_dict() -> list:
@@ -153,7 +154,7 @@ def _add_sac_if_plain(syl: str) -> str:
         return syl
     vg = m.group(1)
     idx = len(vg) - 1
-    if len(vg) >= 2 and vg.lower() in ('ia', 'ua', 'ưa', 'ai', 'au', 'âu', 'ay', 'ây', 'eo', 'êu', 'ôi', 'ơi', 'ui', 'ưi'):
+    if len(vg) >= 2 and vg.lower() in ('ia', 'ua', 'ưa', 'ai', 'au', 'âu', 'ay', 'ây', 'eo', 'êu', 'ôi', 'ơi', 'ui', 'ưi', 'uô'):
         idx = 0
     ch = vg[idx]
     if ch in SAC_MAP:
@@ -162,6 +163,15 @@ def _add_sac_if_plain(syl: str) -> str:
 
 
 def _append_coda(prev_syl: str, c_tok: str) -> str:
+    if c_tok == 'r':
+        if prev_syl.endswith(('u', 'ú', 'ù', 'ủ', 'ũ', 'ụ')):
+            if re.search(r'(?:[cmnpt]|ng|nh|ch)$', prev_syl):
+                return prev_syl
+            return prev_syl[:-1] + 'uộc'
+        if prev_syl.endswith(('o', 'ó', 'ò', 'ô', 'ố')):
+            if re.search(r'(?:[cmnpt]|ng|nh|ch)$', prev_syl):
+                return prev_syl
+            return prev_syl[:-1] + 'oóc'
     coda = CODA_MAP.get(c_tok, '')
     if not coda or re.search(r'(?:[cmnpt]|ng|nh|ch)$', prev_syl):
         return prev_syl
@@ -179,22 +189,33 @@ def transcribe_foreign_vi(word: str) -> str:
         return w_orig
 
     s = low
-    s = s.replace('æ', 'ê').replace('œ', 'ê').replace('ae', 'ê').replace('oe', 'ê').replace('ee', 'ê').replace('oo', 'ô')
+    # 1. Ligatures & Latin/French/Hebrew vowel digraphs (preserve -ael/-ael like Israel, Michael -> a-en)
+    s = s.replace('æ', 'ê').replace('œ', 'ê')
+    s = re.sub(r'ae(?!l\b)', 'ê', s)
+    s = s.replace('oe', 'ê').replace('ee', 'ê').replace('oo', 'ô')
     s = s.replace('ë', 'e').replace('ï', 'i').replace('ü', 'u').replace('ö', 'ơ').replace('ä', 'e').replace('ç', 'x').replace('ñ', 'nh')
     s = s.replace('oy', 'ôi').replace('ey', 'êi')
     s = re.sub(r'([aeiouà-ỹ])h$', r'\1', s)
 
+    # 2. Protect double consonant clusters before collapsing doubles
     s = s.replace('tth', 't@th').replace('cch', 'c@k')
     s = re.sub(r'cc(?=[eiêy])', 'c@x', s)
     s = re.sub(r'([bcdfghklmnpqrstvx])\1+', r'\1', s)
     s = s.replace('t@th', 'tth').replace('c@k', 'ck').replace('c@x', 'cx')
 
-    s = s.replace('j', 'gi').replace('w', 'v').replace('z', 'd').replace('f', 'ph')
+    # 3. Consonant & soft-vowel mappings (Latin/French/Hebrew)
+    s = s.replace('d', 'đ').replace('w', 'v').replace('f', 'ph')
     s = re.sub(r'([aeiouà-ỹ])y(?=[aeiouà-ỹ])', r'\1i', s)
-    s = re.sub(r'([aeiouà-ỹ])y$', r'\1i', s)
-    s = re.sub(r'c(?=[eiêy])', 'x', s)
+    s = s.replace('y', 'i')
+    # Church Latin / French soft g before e/ê/i BEFORE j->gi & z->d
+    s = re.sub(r'(?<!n)g(?=[eêi])', 'gi', s)
+    s = s.replace('j', 'gi').replace('z', 'd')
+    s = s.replace('gigi', 'gi')
+    s = re.sub(r'c(?=[eiê])', 'x', s)
     s = s.replace('sch', 'xk').replace('sh', 's').replace('ch', 'k')
-    s = re.sub(r'([aeiouà-ỹ])x([aeiouà-ỹ])', r'\1c-x\2', s)
+    # Latin -ti- + vowel -> -xi- (except after s/x/t)
+    s = re.sub(r'(?<![sx@t])ti(?=[aăâeêoôơuư])', 'xi', s)
+    # x after vowel before vowel: keep x (Phêlixê -> Phê-li-xê, Kirixitô -> Ki-ri-xi-tô), x before cons -> c-
     s = re.sub(r'([aeiouà-ỹ])x$', r'\1ch', s)
     s = re.sub(r'([aeiouà-ỹ])x([^aeiouà-ỹ-])', r'\1c-\2', s)
 
@@ -211,6 +232,12 @@ def transcribe_foreign_vi(word: str) -> str:
             onset = tk
             i += 1
             while i < len(tokens) and tokens[i] not in VOWEL_SET and tokens[i] != '-':
+                nxt = tokens[i]
+                # Keep liquid onset clusters (bl, br, cl, cr, dr, đr, fl, fr, gl, gr, pl, pr, tr) intact!
+                if (onset + nxt) in LIQUID_ONSETS and i + 1 < len(tokens) and tokens[i + 1] in VOWEL_SET:
+                    onset = onset + nxt
+                    i += 1
+                    break
                 if parts and not re.search(r'(?:[cmnpt]|ng|nh|ch)$', parts[-1]) and onset in CODA_MAP:
                     parts[-1] = _append_coda(parts[-1], onset)
                     onset = ''
@@ -218,11 +245,13 @@ def transcribe_foreign_vi(word: str) -> str:
                 if len(onset) >= 2:
                     i += 1
                     continue
-                onset = onset + tokens[i]
+                onset = onset + nxt
                 i += 1
         if i >= len(tokens):
             if onset and parts:
-                parts[-1] = _append_coda(parts[-1], onset)
+                # Trailing 'r' at word end in French-Latin (-or, -ar, -er) is silent (Nabuchodonosor -> -do)
+                if onset != 'r':
+                    parts[-1] = _append_coda(parts[-1], onset)
             elif onset:
                 parts.append(onset)
             break
@@ -236,6 +265,8 @@ def transcribe_foreign_vi(word: str) -> str:
             elif (nuc + v) in ('au', 'âu', 'ai', 'ay', 'ây', 'ôi', 'ơi', 'ui', 'ưi', 'eo', 'êu', 'oi', 'oa', 'oe', 'uy', 'uê', 'iê', 'uô', 'ươ'):
                 if i + 1 < len(tokens) and tokens[i + 1] in VOWEL_SET:
                     break
+                if (nuc + v) == 'au' and i == len(tokens) - 2 and tokens[i + 1] == 'l':
+                    break  # Saul -> Sa-un
                 if (nuc + v) == 'oi' and i == len(tokens) - 1:
                     break
                 nuc += v
@@ -248,10 +279,36 @@ def transcribe_foreign_vi(word: str) -> str:
             c1 = tokens[i]
             is_end = (i == len(tokens) - 1)
             next_is_cons = (i + 1 < len(tokens) and tokens[i + 1] not in VOWEL_SET and tokens[i + 1] != '-')
-            if is_end or next_is_cons:
-                if c1 in CODA_MAP:
+            if is_end:
+                if c1 != 'r' and c1 in CODA_MAP:
                     coda = CODA_MAP[c1]
                     i += 1
+                elif c1 == 'r':
+                    i += 1  # silent trailing -r
+            elif next_is_cons:
+                c2 = tokens[i + 1]
+                # Keep liquid clusters like -br-, -cl-, -dr-, -gr-, -pr-, -tr- as next syllable's onset!
+                if (c1 + c2) in LIQUID_ONSETS and i + 2 < len(tokens) and tokens[i + 2] in VOWEL_SET:
+                    pass
+                elif c1 in CODA_MAP:
+                    if c1 == 'r' and nuc in ('u', 'o', 'ô'):
+                        if nuc == 'u':
+                            nuc = 'uộ'
+                            coda = 'c'
+                        else:
+                            nuc = 'oó'
+                            coda = 'c'
+                        i += 1
+                    else:
+                        coda = CODA_MAP[c1]
+                        i += 1
+
+        # Vietnamese-Latin open vowel rounding: plain 'o' -> 'ô', plain 'e' -> 'ê' in open syllables (unless -o/-e already accented or followed by coda)
+        if not coda and nuc == 'o':
+            nuc = 'ô'
+        elif not coda and nuc == 'e':
+            nuc = 'ê'
+
         syl = onset + nuc + coda
         if re.search(r'[cpt]$', syl) and not syl.endswith('ng'):
             syl = _add_sac_if_plain(syl)
