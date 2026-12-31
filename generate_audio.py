@@ -130,29 +130,54 @@ def prep_speech_vi(raw: str) -> str:
     return s
 
 
-def export_foreign_words(files: list, out_path: Path, top_n: int = 500):
+VOWELS_VI = 'aàáảãạăằắẳẵặâầấẩẫậeèéẻẽẹêềếểễệiìíỉĩịoòóỏõọôồốổỗộơờớởỡợuùúủũụưừứửữựyỳýỷỹỵ'
+VI_SYLLABLE_RE = re.compile(
+    rf'^(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdđghklmnprstvx])?[{VOWELS_VI}]+(?:ch|ng|nh|[cmnpt])?$',
+    re.I,
+)
+
+
+def is_vietnamese_word(w: str) -> bool:
+    w = unicodedata.normalize('NFC', w).lower()
+    if re.search(r'[fjwz]', w):
+        return False
+    parts = [pt for pt in w.split('-') if pt]
+    if not parts:
+        return False
+    for pt in parts:
+        if not VI_SYLLABLE_RE.match(pt):
+            return False
+        m = re.search(rf'([{VOWELS_VI}]+)', pt)
+        if m and len(m.group(1)) > 3:
+            return False
+    return True
+
+
+def export_foreign_words(files: list, out_path: Path):
     import collections
     c = collections.Counter()
-    vi_end = re.compile(r'(?:a|à|á|ả|ã|ạ|ă|ằ|ắ|ẳ|ẵ|ặ|â|ầ|ấ|ẩ|ẫ|ậ|e|è|é|ẻ|ẽ|ẹ|ê|ề|ế|ể|ễ|ệ|i|ì|í|ỉ|ĩ|ị|o|ò|ó|ỏ|õ|ọ|ô|ồ|ố|ổ|ỗ|ộ|ơ|ờ|ớ|ở|ỡ|ợ|u|ù|ú|ủ|ũ|ụ|ư|ừ|ứ|ử|ữ|ự|y|ỳ|ý|ỷ|ỹ|ỵ|c|ch|m|n|ng|nh|p|t)$', re.I)
-    skip = {'Chúa', 'Trời', 'Người', 'Đức', 'Thánh', 'Giáo', 'Hội', 'Tông', 'Đồ', 'Phúc', 'Âm', 'Kinh', 'Thư', 'Bài', 'Đọc', 'Ngày', 'Tháng', 'Năm', 'Chủ', 'Nhật', 'Lễ', 'Trong', 'Xin', 'Xác', 'Trái', 'Trích', 'Trước'}
     for fn in files:
         obj = json.loads(Path(fn).read_text(encoding='utf-8'))
         for it in obj.get('it', []):
             if 'x' not in it:
                 continue
-            txt = strip_html_for_dom_parity((it.get('x') or '') + ' ' + (it.get('i') or ''))
-            for w in re.findall(r'\b[A-ZÀ-ỸĂÂĐÊÔƠƯ][A-Za-zÀ-Ỹà-ỹĂăÂâĐđÊêÔôƠơƯư-]{2,}\b', txt):
-                if w in skip:
-                    continue
-                if re.search(r'[jfzw]|qu[^aăâeêioôơuyà-ỹ]', w, re.I) or not vi_end.search(w) or re.search(r'(?:bl|br|cl|cr|dr|fl|fr|gl|gr|kl|kr|pl|pr|sc|sk|sl|sm|sn|sp|st|str|ps|pt|ct|xt|ks|x)', w, re.I):
+            txt = strip_html_for_dom_parity((it.get('x') or '') + ' ' + (it.get('i') or '') + ' ' + (it.get('c') or ''))
+            for w in re.findall(r'[A-Za-zÀ-Ỹà-ỹĂăÂâĐđÊêÔôƠơƯư-]+', txt):
+                w = w.strip('-')
+                if len(w) >= 2 and not is_vietnamese_word(w):
                     c[w] += 1
     existing = {k.lower() for k, _ in load_pronunciation_dict()}
-    lines = ['# DANH SACH TU NUOC NGOAI TRONG SACH DOC LE (XEP THEO TAN SUAT)', '# Copy tu nao can sua sang tu_dien_phat_am.txt theo dang: Tu goc = Cach doc', '']
-    for w, cnt in c.most_common(top_n):
-        mark = '  [da co trong tu dien]' if w.lower() in existing else ''
+    lines = [
+        f'# TOAN BO {len(c)} TU KHONG PHAI AM TIET TIENG VIET TRONG SACH DOC LE',
+        '# Loc theo quy tac am tiet tieng Viet (co ca chinh ta An Nam xua), xep theo tan suat giam dan.',
+        '# Muon sua cach doc tu nao, copy sang tu_dien_phat_am.txt theo dang: Tu goc = Cach doc',
+        '',
+    ]
+    for w, cnt in c.most_common():
+        mark = '  [da co]' if w.lower() in existing else ''
         lines.append(f'{w} =    # ({cnt} lan){mark}')
     out_path.write_text('\n'.join(lines), encoding='utf-8')
-    print(f'Exported {min(len(c), top_n)} foreign words -> {out_path}')
+    print(f'Exported ALL {len(c)} non-Vietnamese words -> {out_path}')
 
 
 def extract_units_from_day(day_obj: dict):
