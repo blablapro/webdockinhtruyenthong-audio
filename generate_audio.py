@@ -91,9 +91,26 @@ DICT_PATH = AUDIO_REPO / 'tu_dien_phat_am.txt'
 SIGS_PATH = AUDIO_REPO / '.speech_sigs.json'
 _CACHED_DICT = None
 
+VOWELS_VI = 'aàáảãạăằắẳẵặâầấẩẫậeèéẻẽẹêềếểễệiìíỉĩịoòóỏõọôồốổỗộơờớởỡợuùúủũụưừứửữựyỳýỷỹỵ'
+VOWEL_SET = set(VOWELS_VI + VOWELS_VI.upper())
+VI_SYLLABLE_RE = re.compile(
+    rf'^(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdđghklmnprstvx])?[{VOWELS_VI}]+(?:ch|ng|nh|[cmnpt])?$',
+    re.I,
+)
+SAC_MAP = {
+    'a': 'á', 'ă': 'ắ', 'â': 'ấ', 'e': 'é', 'ê': 'ế',
+    'i': 'í', 'o': 'ó', 'ô': 'ố', 'ơ': 'ớ', 'u': 'ú', 'ư': 'ứ', 'y': 'ý',
+}
+CODA_MAP = {
+    'm': 'm', 'n': 'n', 'ng': 'ng', 'nh': 'nh',
+    'c': 'c', 'k': 'c', 'q': 'c', 'p': 'p', 'b': 'p', 'v': 'p',
+    't': 't', 'd': 't', 'đ': 't', 's': 't', 'x': 't', 'th': 't',
+    'l': 'n', 'r': 'c', 'g': 'c', 'h': '',
+}
+
 
 def load_pronunciation_dict() -> list:
-    """Load user-editable pronunciation pairs from tu_dien_phat_am.txt (longest key first)."""
+    """Load user-editable pronunciation overrides from tu_dien_phat_am.txt (longest key first)."""
     global _CACHED_DICT
     if _CACHED_DICT is not None:
         return _CACHED_DICT
@@ -112,31 +129,6 @@ def load_pronunciation_dict() -> list:
     return pairs
 
 
-def prep_speech_vi(raw: str) -> str:
-    """Apply natural pronunciation rules ONLY when feeding text to Microsoft Neural TTS."""
-    s = unicodedata.normalize('NFC', str(raw or ''))
-    s = re.sub(r'[✠✝*]', ' ', s)
-    s = re.sub(r'[℣℟]\.\s*', '', s)
-    s = s.replace('—', ', ').replace('–', ', ')
-    s = re.sub(r'\s+', ' ', s).strip()
-    s = re.sub(
-        r'\b(Bài đọc|Bài tiên tri|Phiên canh thứ)\s+(XII|XI|IX|VIII|VII|VI|IV|III|II|I|V|X)\b',
-        lambda m: ('Phiên canh ' + ROMAN_ORD_VI[m.group(2)]) if m.group(1).endswith('thứ') else (m.group(1) + ' ' + ROMAN_ORD_VI[m.group(2)]),
-        s,
-    )
-    for src_w, dst_w in load_pronunciation_dict():
-        flags = 0 if src_w == 'Amen' else re.IGNORECASE
-        s = re.sub(r'\b' + re.escape(src_w) + r'\b', dst_w, s, flags=flags)
-    return s
-
-
-VOWELS_VI = 'aàáảãạăằắẳẵặâầấẩẫậeèéẻẽẹêềếểễệiìíỉĩịoòóỏõọôồốổỗộơờớởỡợuùúủũụưừứửữựyỳýỷỹỵ'
-VI_SYLLABLE_RE = re.compile(
-    rf'^(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdđghklmnprstvx])?[{VOWELS_VI}]+(?:ch|ng|nh|[cmnpt])?$',
-    re.I,
-)
-
-
 def is_vietnamese_word(w: str) -> bool:
     w = unicodedata.normalize('NFC', w).lower()
     if re.search(r'[fjwz]', w):
@@ -151,6 +143,154 @@ def is_vietnamese_word(w: str) -> bool:
         if m and len(m.group(1)) > 3:
             return False
     return True
+
+
+def _add_sac_if_plain(syl: str) -> str:
+    if any(ch.lower() in 'àáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ' for ch in syl):
+        return syl
+    m = re.search(rf'([{VOWELS_VI}]+)(?=[^ {VOWELS_VI}]*$)', syl, re.I)
+    if not m:
+        return syl
+    vg = m.group(1)
+    idx = len(vg) - 1
+    if len(vg) >= 2 and vg.lower() in ('ia', 'ua', 'ưa', 'ai', 'au', 'âu', 'ay', 'ây', 'eo', 'êu', 'ôi', 'ơi', 'ui', 'ưi'):
+        idx = 0
+    ch = vg[idx]
+    if ch in SAC_MAP:
+        return syl[:m.start(1)] + vg[:idx] + SAC_MAP[ch] + vg[idx + 1:] + syl[m.end(1):]
+    return syl
+
+
+def _append_coda(prev_syl: str, c_tok: str) -> str:
+    coda = CODA_MAP.get(c_tok, '')
+    if not coda or re.search(r'(?:[cmnpt]|ng|nh|ch)$', prev_syl):
+        return prev_syl
+    out = prev_syl + coda
+    if re.search(r'[cpt]$', out) and not out.endswith('ng'):
+        out = _add_sac_if_plain(out)
+    return out
+
+
+def transcribe_foreign_vi(word: str) -> str:
+    """General phonetic rule engine for Latin, French, European, and Hebrew names -> Vietnamese syllables."""
+    w_orig = unicodedata.normalize('NFC', word.strip())
+    low = w_orig.lower()
+    if len(low) < 2 or low in ('ng', 'nógười', 'pahsn', 'tn'):
+        return w_orig
+
+    s = low
+    s = s.replace('æ', 'ê').replace('œ', 'ê').replace('ae', 'ê').replace('oe', 'ê').replace('ee', 'ê').replace('oo', 'ô')
+    s = s.replace('ë', 'e').replace('ï', 'i').replace('ü', 'u').replace('ö', 'ơ').replace('ä', 'e').replace('ç', 'x').replace('ñ', 'nh')
+    s = s.replace('oy', 'ôi').replace('ey', 'êi')
+    s = re.sub(r'([aeiouà-ỹ])h$', r'\1', s)
+
+    s = s.replace('tth', 't@th').replace('cch', 'c@k')
+    s = re.sub(r'cc(?=[eiêy])', 'c@x', s)
+    s = re.sub(r'([bcdfghklmnpqrstvx])\1+', r'\1', s)
+    s = s.replace('t@th', 'tth').replace('c@k', 'ck').replace('c@x', 'cx')
+
+    s = s.replace('j', 'gi').replace('w', 'v').replace('z', 'd').replace('f', 'ph')
+    s = re.sub(r'([aeiouà-ỹ])y(?=[aeiouà-ỹ])', r'\1i', s)
+    s = re.sub(r'([aeiouà-ỹ])y$', r'\1i', s)
+    s = re.sub(r'c(?=[eiêy])', 'x', s)
+    s = s.replace('sch', 'xk').replace('sh', 's').replace('ch', 'k')
+    s = re.sub(r'([aeiouà-ỹ])x([aeiouà-ỹ])', r'\1c-x\2', s)
+    s = re.sub(r'([aeiouà-ỹ])x$', r'\1ch', s)
+    s = re.sub(r'([aeiouà-ỹ])x([^aeiouà-ỹ-])', r'\1c-\2', s)
+
+    tokens = re.findall(rf'ngh|ng|nh|gh|gi(?=[{VOWELS_VI}])|kh|ph|qu|th|tr|[a-zà-ỹ]', s)
+    parts = []
+    i = 0
+    while i < len(tokens):
+        tk = tokens[i]
+        if tk == '-':
+            i += 1
+            continue
+        onset = ''
+        if tk not in VOWEL_SET:
+            onset = tk
+            i += 1
+            while i < len(tokens) and tokens[i] not in VOWEL_SET and tokens[i] != '-':
+                if parts and not re.search(r'(?:[cmnpt]|ng|nh|ch)$', parts[-1]) and onset in CODA_MAP:
+                    parts[-1] = _append_coda(parts[-1], onset)
+                    onset = ''
+                    break
+                if len(onset) >= 2:
+                    i += 1
+                    continue
+                onset = onset + tokens[i]
+                i += 1
+        if i >= len(tokens):
+            if onset and parts:
+                parts[-1] = _append_coda(parts[-1], onset)
+            elif onset:
+                parts.append(onset)
+            break
+
+        nuc = ''
+        while i < len(tokens) and tokens[i] in VOWEL_SET:
+            v = tokens[i]
+            if not nuc:
+                nuc = v
+                i += 1
+            elif (nuc + v) in ('au', 'âu', 'ai', 'ay', 'ây', 'ôi', 'ơi', 'ui', 'ưi', 'eo', 'êu', 'oi', 'oa', 'oe', 'uy', 'uê', 'iê', 'uô', 'ươ'):
+                if i + 1 < len(tokens) and tokens[i + 1] in VOWEL_SET:
+                    break
+                if (nuc + v) == 'oi' and i == len(tokens) - 1:
+                    break
+                nuc += v
+                i += 1
+            else:
+                break
+
+        coda = ''
+        if i < len(tokens) and tokens[i] not in VOWEL_SET and tokens[i] != '-':
+            c1 = tokens[i]
+            is_end = (i == len(tokens) - 1)
+            next_is_cons = (i + 1 < len(tokens) and tokens[i + 1] not in VOWEL_SET and tokens[i + 1] != '-')
+            if is_end or next_is_cons:
+                if c1 in CODA_MAP:
+                    coda = CODA_MAP[c1]
+                    i += 1
+        syl = onset + nuc + coda
+        if re.search(r'[cpt]$', syl) and not syl.endswith('ng'):
+            syl = _add_sac_if_plain(syl)
+        parts.append(syl)
+
+    out = '-'.join(pt for pt in parts if pt)
+    out = re.sub(r'(^|-)k([aăâoôơuưáàảãạắằẳẵặấầẩẫậóòỏõọốồổỗộớờởỡợúùủũụứừửữự])', r'\1c\2', out)
+    out = re.sub(r'(^|-)c([eiêyéèẻẽẹếềểễệíìỉĩịýỳỷỹỵ])', r'\1k\2', out)
+    if w_orig and w_orig[0].isupper() and out:
+        out = out[0].upper() + out[1:]
+    return out
+
+
+def prep_speech_vi(raw: str) -> str:
+    """Apply user dictionary overrides + automatic phonetic rules for all foreign words."""
+    s = unicodedata.normalize('NFC', str(raw or ''))
+    s = re.sub(r'[✠✝*]', ' ', s)
+    s = re.sub(r'[℣℟]\.\s*', '', s)
+    s = s.replace('—', ', ').replace('–', ', ')
+    s = re.sub(r'\s+', ' ', s).strip()
+    s = re.sub(
+        r'\b(Bài đọc|Bài tiên tri|Phiên canh thứ)\s+(XII|XI|IX|VIII|VII|VI|IV|III|II|I|V|X)\b',
+        lambda m: ('Phiên canh ' + ROMAN_ORD_VI[m.group(2)]) if m.group(1).endswith('thứ') else (m.group(1) + ' ' + ROMAN_ORD_VI[m.group(2)]),
+        s,
+    )
+    dict_map = {k.lower(): v for k, v in load_pronunciation_dict()}
+
+    def _repl_word(m):
+        w = m.group(0)
+        low = w.lower()
+        if w == 'Amen':
+            return dict_map.get('amen', 'A-men')
+        if low in dict_map and low != 'amen':
+            return dict_map[low]
+        if not is_vietnamese_word(w):
+            return transcribe_foreign_vi(w)
+        return w
+
+    return re.sub(r'[A-Za-zÀ-Ỹà-ỹĂăÂâĐđÊêÔôƠơƯư]+', _repl_word, s)
 
 
 def export_foreign_words(files: list, out_path: Path):
