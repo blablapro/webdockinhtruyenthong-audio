@@ -252,7 +252,37 @@ def encode_16k_mp3(src_files: list, dst_mp3: Path):
     tmp_out.replace(dst_mp3)
 
 
-async def synth_one(sem: asyncio.Semaphore, spoken_text: str, dst_path: Path, counters: dict, args, retries: int = 3):
+CHUNK_CACHE = AUDIO_REPO / '_chunks'
+
+
+async def synth_chunk(ch_txt: str, cache_file: Path, args, label: str, max_attempts: int = 8):
+    """Tao 1 doan nho; luu dem tren dia de lan thu lai/lan chay sau khong phai lam lai doan da xong."""
+    if cache_file.exists() and cache_file.stat().st_size > 200:
+        return True
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache_file.with_suffix('.part')
+    for attempt in range(max_attempts):
+        try:
+            comm = edge_tts.Communicate(ch_txt, VOICE)
+            await asyncio.wait_for(comm.save(str(tmp)), timeout=75)
+            if tmp.exists() and tmp.stat().st_size > 200:
+                tmp.replace(cache_file)
+                return True
+            raise RuntimeError('Empty MP3 chunk from edge_tts')
+        except Exception as exc:
+            wait_s = min(15 * (attempt + 1), 90)
+            print(f'    chunk loi ({label}, lan {attempt + 1}/{max_attempts}): {type(exc).__name__}; nghi {wait_s}s', flush=True)
+            await asyncio.sleep(wait_s)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+    return False
+
+
+async def synth_one(sem: asyncio.Semaphore, spoken_text: str, dst_path: Path, counters: dict, args, retries: int = 1):
     if dst_path.exists() and dst_path.stat().st_size > 256:
         counters['skipped'] += 1
         return True
@@ -260,44 +290,36 @@ async def synth_one(sem: asyncio.Semaphore, spoken_text: str, dst_path: Path, co
     if not chunks:
         return True
     async with sem:
-        for attempt in range(retries):
-            tmp_files = []
+        stem = dst_path.stem
+        cache_files = [CHUNK_CACHE / f'{dst_path.parent.name}_{stem}_{i:03d}.mp3' for i in range(len(chunks))]
+        ok_all = True
+        for i, (ch_txt, cf) in enumerate(zip(chunks, cache_files)):
+            ok = await synth_chunk(ch_txt, cf, args, f'{dst_path.name} {i + 1}/{len(chunks)}')
+            if not ok:
+                ok_all = False
+                break
+            await asyncio.sleep(args.delay)
+        if not ok_all:
+            counters['failed'] += 1
+            print(f'  ERR {dst_path.name}: con doan chua xong (se giu lai doan da xong, thu lai o luot sau)', flush=True)
+            return False
+        try:
+            await asyncio.to_thread(encode_16k_mp3, [str(c) for c in cache_files], dst_path)
+        except Exception as exc:
+            counters['failed'] += 1
+            print(f'  ERR ghep {dst_path.name}: {exc}', flush=True)
+            return False
+        for c in cache_files:
             try:
-                for ci, ch_txt in enumerate(chunks):
-                    fd, tmp_raw = tempfile.mkstemp(suffix='.mp3')
-                    os.close(fd)
-                    tmp_files.append(tmp_raw)
-                    comm = edge_tts.Communicate(ch_txt, VOICE)
-                    await asyncio.wait_for(comm.save(tmp_raw), timeout=40)
-                    if os.path.getsize(tmp_raw) < 200:
-                        raise RuntimeError('Empty MP3 chunk from edge_tts')
-                    if ci < len(chunks) - 1:
-                        await asyncio.sleep(max(1.5, args.delay * 0.5))
-                await asyncio.to_thread(encode_16k_mp3, tmp_files, dst_path)
-                counters['done'] += 1
-                total = counters['total']
-                finished = counters['done'] + counters['skipped']
-                print(f'  [{finished}/{total}] +1 {dst_path.name} (new={counters["done"]}, skip={counters["skipped"]}, err={counters["failed"]})', flush=True)
-                if args.push_every > 0 and counters['done'] % args.push_every == 0:
-                    await asyncio.to_thread(rebuild_and_push)
-                return True
-            except Exception as exc:
-                if attempt == retries - 1:
-                    counters['failed'] += 1
-                    print(f'  ERR {dst_path.name}: {exc}', file=sys.stderr, flush=True)
-                    return False
-                wait_s = 25 * (attempt + 1)
-                print(f'  Thử lại sau {wait_s}s ({dst_path.name})...', flush=True)
-                await asyncio.sleep(wait_s)
-            finally:
-                for tf in tmp_files:
-                    try:
-                        if os.path.exists(tf):
-                            os.remove(tf)
-                    except OSError:
-                        pass
-                await asyncio.sleep(args.delay)
-    return False
+                c.unlink()
+            except OSError:
+                pass
+        counters['done'] += 1
+        finished = counters['done'] + counters['skipped']
+        print(f'  [{finished}/{counters["total"]}] +1 {dst_path.name} ({len(chunks)} doan; new={counters["done"]}, err={counters["failed"]})', flush=True)
+        if args.push_every > 0 and counters['done'] % args.push_every == 0:
+            await asyncio.to_thread(rebuild_and_push)
+        return True
 
 
 def is_wave1_file(path_str: str) -> bool:
@@ -420,8 +442,16 @@ async def main_async(args):
     sem = asyncio.Semaphore(args.concurrency)
     counters = {'done': 0, 'skipped': 0, 'failed': 0, 'total': len(jobs)}
 
-    tasks = [synth_one(sem, sp, dst, counters, args) for sp, dst in jobs]
-    await asyncio.gather(*tasks)
+    pending = list(jobs)
+    for pass_no in range(1, args.passes + 1):
+        counters['failed'] = 0
+        counters['total'] = len(pending)
+        results = await asyncio.gather(*[synth_one(sem, sp, dst, counters, args) for sp, dst in pending])
+        pending = [j for j, ok in zip(pending, results) if not ok]
+        if not pending:
+            break
+        print(f'--- Luot {pass_no}: con {len(pending)} tep loi, nghi {args.pass_wait}s roi thu lai ---', flush=True)
+        await asyncio.sleep(args.pass_wait)
 
     rebuild_manifest()
     if args.push_every > 0 and counters['done'] > 0:
@@ -434,9 +464,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--wave', choices=['today2', 'dec30_jan02', 'near', 'today', 'wave1', 'all'], default='all')
     parser.add_argument('--concurrency', type=int, default=1)
-    parser.add_argument('--delay', type=float, default=8.0, help='Seconds to wait between TTS requests (to avoid rate limits)')
-    parser.add_argument('--chunk-chars', type=int, default=900)
+    parser.add_argument('--delay', type=float, default=3.0, help='Seconds to wait between TTS requests (to avoid rate limits)')
+    parser.add_argument('--chunk-chars', type=int, default=220)
     parser.add_argument('--push-every', type=int, default=50, help='Auto-commit & push to GitHub every N new files (0=off)')
+    parser.add_argument('--passes', type=int, default=6)
+    parser.add_argument('--pass-wait', type=int, default=600)
     parser.add_argument('--limit', type=int, default=0)
     args = parser.parse_args()
     asyncio.run(main_async(args))
